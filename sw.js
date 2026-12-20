@@ -1,4 +1,4 @@
-const CACHE = "time-blocks-v1";
+const CACHE = "time-blocks-v2";
 const ASSETS = [
   "./",
   "./index.html",

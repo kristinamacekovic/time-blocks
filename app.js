@@ -273,6 +273,13 @@
   let remoteSha = null;
   let syncTimer = null;
 
+  // Floating always-on-top pressure window (Document Picture-in-Picture)
+  let pipWin = null;
+  let pipShowElapsed = false;
+  const pageOpenedAt = Date.now();
+  const hasDocPiP = () => typeof window.documentPictureInPicture !== "undefined" &&
+    typeof window.documentPictureInPicture.requestWindow === "function";
+
   // --- Theme ---
   function applyTheme(t) {
     if (t === "dark" || t === "light") {
@@ -282,6 +289,7 @@
     }
     const isDark = t === "dark" || (!t && window.matchMedia("(prefers-color-scheme: dark)").matches);
     $("themeBtn").textContent = isDark ? "light" : "dark";
+    syncPiPTheme();
   }
 
   function initTheme() {
@@ -650,6 +658,14 @@
       hint.textContent = "Enter to start";
     }
 
+    const fBtn = $("floatBtn");
+    if (fBtn) {
+      fBtn.hidden = !hasDocPiP();
+      const open = Boolean(pipWin && !pipWin.closed);
+      fBtn.textContent = open ? "Floating ●" : "Float";
+      fBtn.setAttribute("aria-pressed", String(open));
+    }
+
     renderClockTick();
   }
 
@@ -695,6 +711,7 @@
       meta.className = "clock-meta";
       meta.textContent = selectedTarget ? `${selectedTarget}m target · ${selectedBucket}` : `open block · ${selectedBucket}`;
       track.hidden = true;
+      renderPiP(todayDone, totalMs);
       return;
     }
 
@@ -720,6 +737,283 @@
       status.textContent = `running · ${active.bucket}`;
       meta.className = "clock-meta";
       meta.textContent = `started ${fmtHM(active.start)}`;
+    }
+    renderPiP(todayDone, totalMs);
+  }
+
+  // --- Floating Always-on-Top Pressure Widget (Document PiP) ---
+  function syncPiPTheme() {
+    if (!pipWin || pipWin.closed) return;
+    const t = document.documentElement.getAttribute("data-theme");
+    if (t) pipWin.document.documentElement.setAttribute("data-theme", t);
+    else pipWin.document.documentElement.removeAttribute("data-theme");
+  }
+
+  async function toggleFloatWindow() {
+    if (!hasDocPiP()) return;
+    if (pipWin && !pipWin.closed) {
+      pipWin.close();
+      pipWin = null;
+      renderTimerControls();
+      return;
+    }
+    try {
+      pipWin = await window.documentPictureInPicture.requestWindow({
+        width: 316,
+        height: 144
+      });
+    } catch {
+      return;
+    }
+
+    const doc = pipWin.document;
+    doc.title = "Time Blocks";
+    syncPiPTheme();
+
+    const fontLink = doc.createElement("link");
+    fontLink.rel = "stylesheet";
+    fontLink.href = "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500&display=swap";
+    doc.head.appendChild(fontLink);
+
+    const style = doc.createElement("style");
+    style.textContent = `
+      :root {
+        --bg: #e7e6e2; --ink: #1d1d1b; --ink-soft: #3a3a37; --muted: #7b7a74; --faint: #a3a29c;
+        --rule: #c4c3bd; --rule-strong: #2b2b29; --wash: #dcdbd6;
+        --alive: #2f9e5b; --steady: #c98a1b; --quiet: #9a9993; --stop: #b4442f;
+        --sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+        --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+        color-scheme: light;
+      }
+      @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+        --bg: #161615; --ink: #e9e7e2; --ink-soft: #cfcdc7; --muted: #8f8d87; --faint: #6a6964;
+        --rule: #34332f; --rule-strong: #d8d6d0; --wash: #222220; --stop: #d0705a; color-scheme: dark;
+      } }
+      :root[data-theme="dark"] {
+        --bg: #161615; --ink: #e9e7e2; --ink-soft: #cfcdc7; --muted: #8f8d87; --faint: #6a6964;
+        --rule: #34332f; --rule-strong: #d8d6d0; --wash: #222220; --stop: #d0705a; color-scheme: dark;
+      }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--ink); font: 400 13px/1.35 var(--sans); -webkit-font-smoothing: antialiased; }
+      .shell { height: 100%; display: flex; flex-direction: column; padding: 10px 12px 12px; position: relative; }
+      .top { display: flex; align-items: center; gap: 7px; font: 500 10.5px var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--ink-soft); border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+      .top .meta { margin-left: auto; color: var(--muted); font-weight: 400; letter-spacing: .04em; text-transform: none; font-variant-numeric: tabular-nums; }
+      .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--quiet); flex: none; }
+      .dot.alive { background: var(--alive); }
+      .dot.steady { background: var(--steady); }
+      .dot.stop { background: var(--stop); }
+      .dot.pulse { animation: p 1.6s ease-in-out infinite; }
+      @keyframes p { 0%,100% { opacity: 1 } 50% { opacity: .28 } }
+      .mid { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+      .clock { font: 500 28px/1 var(--mono); letter-spacing: -.03em; font-variant-numeric: tabular-nums; cursor: pointer; user-select: none; }
+      .clock.warn { color: var(--steady); }
+      .clock.over { color: var(--stop); }
+      .clock.idle { color: var(--muted); font-weight: 400; }
+      .acts { margin-left: auto; display: flex; gap: 5px; align-items: center; }
+      .btn { font: 500 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; background: var(--ink); color: var(--bg); border: 1px solid var(--ink); padding: 7px 9px; cursor: pointer; white-space: nowrap; }
+      .btn:hover { opacity: .86; }
+      .btn.ghost { background: transparent; color: var(--ink); border-color: var(--rule-strong); }
+      .btn.over-btn { background: var(--stop); border-color: var(--stop); color: #fff; }
+      .foot { margin-top: auto; display: flex; align-items: center; gap: 6px; padding-top: 6px; }
+      .note { flex: 1; min-width: 0; background: transparent; border: 0; border-bottom: 1px solid var(--rule); padding: 3px 0; font: 400 12.5px/1.3 var(--sans); color: var(--ink); outline: none; }
+      .note::placeholder { color: var(--faint); }
+      .note:focus { border-bottom-color: var(--ink); }
+      .bkts { display: flex; gap: 4px; flex: none; }
+      .bkt { font: 400 10px var(--mono); background: transparent; color: var(--muted); border: 1px solid var(--rule); padding: 3px 5px; cursor: pointer; }
+      .bkt[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+      .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: var(--wash); }
+      .bar i { display: block; height: 100%; width: 0%; background: var(--ink); transition: width .4s linear; }
+      .bar i.warn { background: var(--steady); }
+      .bar i.over { background: var(--stop); animation: p 1.2s ease-in-out infinite; }
+    `;
+    doc.head.appendChild(style);
+
+    doc.body.innerHTML = `
+      <div class="shell">
+        <div class="top">
+          <span class="dot" id="pDot"></span>
+          <span id="pTitle">IDLE</span>
+          <span class="meta" id="pMeta"></span>
+        </div>
+        <div class="mid">
+          <div class="clock" id="pClock" title="Click to toggle countdown / elapsed">00:00</div>
+          <div class="acts">
+            <button type="button" class="btn ghost" id="pExtend" hidden>+15m</button>
+            <button type="button" class="btn" id="pPrimary">Start</button>
+          </div>
+        </div>
+        <div class="foot">
+          <div class="bkts" id="pBuckets" hidden></div>
+          <input type="text" class="note" id="pNote" placeholder="what are you working on?">
+        </div>
+        <div class="bar"><i id="pBar"></i></div>
+      </div>
+    `;
+
+    const p$ = (id) => doc.getElementById(id);
+    p$("pClock").addEventListener("click", () => {
+      pipShowElapsed = !pipShowElapsed;
+      renderClockTick();
+    });
+    p$("pPrimary").addEventListener("click", () => {
+      if (state.active) {
+        $("activeNote").value = p$("pNote").value;
+        stopAndLogBlock();
+      } else {
+        $("activeNote").value = p$("pNote").value;
+        startBlock();
+      }
+    });
+    p$("pExtend").addEventListener("click", () => {
+      if (!state.active) return;
+      state.active.targetMin = (state.active.targetMin || 0) + 15;
+      state.active.updatedAt = Date.now();
+      saveState();
+      renderAll();
+      scheduleSync(400);
+    });
+    p$("pBuckets").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-pb]");
+      if (!btn) return;
+      selectedBucket = btn.dataset.pb;
+      prefs.bucket = selectedBucket;
+      savePrefs();
+      renderTimerControls();
+    });
+
+    let pipNoteTimer = null;
+    p$("pNote").addEventListener("input", (ev) => {
+      const val = ev.target.value;
+      $("activeNote").value = val;
+      autoResize($("activeNote"));
+      if (state.active) {
+        state.active.note = val;
+        state.active.updatedAt = Date.now();
+        saveState();
+        clearTimeout(pipNoteTimer);
+        pipNoteTimer = setTimeout(() => scheduleSync(1000), 1200);
+      }
+    });
+    p$("pNote").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !state.active) {
+        ev.preventDefault();
+        $("activeNote").value = p$("pNote").value;
+        startBlock();
+      } else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey) && state.active) {
+        ev.preventDefault();
+        $("activeNote").value = p$("pNote").value;
+        stopAndLogBlock();
+      }
+    });
+
+    pipWin.addEventListener("pagehide", () => {
+      pipWin = null;
+      renderTimerControls();
+    });
+
+    renderTimerControls();
+  }
+
+  function renderPiP(todayDone, totalTodayMs) {
+    if (!pipWin || pipWin.closed) return;
+    const doc = pipWin.document;
+    const p$ = (id) => doc.getElementById(id);
+    const dot = p$("pDot");
+    const title = p$("pTitle");
+    const meta = p$("pMeta");
+    const clock = p$("pClock");
+    const primary = p$("pPrimary");
+    const extend = p$("pExtend");
+    const noteIn = p$("pNote");
+    const bkts = p$("pBuckets");
+    const bar = p$("pBar");
+    if (!dot) return;
+
+    const now = Date.now();
+    const active = state.active;
+
+    if (!active) {
+      // Idle pressure mode: count up time drifting since last block ended today
+      const lastEnd = todayDone && todayDone.length
+        ? Math.max(...todayDone.map((e) => e.end))
+        : pageOpenedAt;
+      const idleMs = Math.max(0, now - lastEnd);
+
+      dot.className = "dot steady pulse";
+      title.textContent = "IDLE";
+      meta.textContent = `${fmtDur(totalTodayMs)} today`;
+      clock.className = "clock idle";
+      clock.textContent = fmtClock(idleMs);
+      primary.className = "btn";
+      primary.textContent = selectedTarget ? `Start ${selectedTarget}m` : "Start";
+      extend.hidden = true;
+      bkts.hidden = false;
+
+      const bHtml = state.buckets.slice(0, 3).map((b) =>
+        `<button type="button" class="bkt" data-pb="${esc(b)}" aria-pressed="${b === selectedBucket}">${esc(b.slice(0, 4))}</button>`
+      ).join("");
+      if (bkts.dataset.sig !== bHtml) {
+        bkts.innerHTML = bHtml;
+        bkts.dataset.sig = bHtml;
+      }
+
+      if (doc.activeElement !== noteIn) {
+        noteIn.value = $("activeNote").value || "";
+        noteIn.placeholder = "next block…";
+      }
+      // Subtle amber bar grows over 15m of idle drift
+      const driftPct = Math.min(100, (idleMs / (15 * 60000)) * 100);
+      bar.style.width = `${driftPct.toFixed(1)}%`;
+      bar.className = "warn";
+      return;
+    }
+
+    // Running mode
+    bkts.hidden = true;
+    const elapsed = Math.max(0, now - active.start);
+    const targetMs = (active.targetMin || 0) * 60000;
+
+    if (doc.activeElement !== noteIn) {
+      noteIn.value = active.note || "";
+      noteIn.placeholder = "what are you working on?";
+    }
+
+    if (targetMs > 0) {
+      const rem = targetMs - elapsed;
+      const over = rem <= 0;
+      const urgent = !over && (rem <= 5 * 60000 || rem / targetMs <= 0.15);
+
+      dot.className = over ? "dot stop pulse" : (urgent ? "dot steady pulse" : "dot alive pulse");
+      title.textContent = active.bucket;
+      meta.textContent = over ? `OVER ${active.targetMin}m` : (pipShowElapsed ? `elapsed / ${active.targetMin}m` : `left of ${active.targetMin}m`);
+
+      clock.className = over ? "clock over" : (urgent ? "clock warn" : "clock");
+      if (over) {
+        clock.textContent = `+${fmtClock(elapsed - targetMs)}`;
+      } else {
+        clock.textContent = pipShowElapsed ? fmtClock(elapsed) : fmtClock(rem);
+      }
+
+      primary.className = over ? "btn over-btn" : "btn";
+      primary.textContent = "Stop & log";
+      extend.hidden = !(over || rem <= 2 * 60000);
+
+      // Bar drains toward 0% while remaining, full pulsing red when over
+      const barPct = over ? 100 : Math.max(2, (rem / targetMs) * 100);
+      bar.style.width = `${barPct.toFixed(1)}%`;
+      bar.className = over ? "over" : (urgent ? "warn" : "");
+    } else {
+      dot.className = "dot alive pulse";
+      title.textContent = active.bucket;
+      meta.textContent = "open block";
+      clock.className = "clock";
+      clock.textContent = fmtClock(elapsed);
+      primary.className = "btn";
+      primary.textContent = "Stop & log";
+      extend.hidden = true;
+      bar.style.width = "100%";
+      bar.className = "";
     }
   }
 
@@ -1391,6 +1685,7 @@
     });
 
     $("discardBtn").addEventListener("click", discardBlock);
+    $("floatBtn").addEventListener("click", toggleFloatWindow);
 
     // Manual drawer
     $("manualToggleBtn").addEventListener("click", () => {
